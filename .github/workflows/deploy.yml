@@ -112,14 +112,37 @@ jobs:
       # Create directory to host the image from.
       - run: sudo mkdir -p $DEPLOY_DIR
 
-      # Build the i386 Dockerfile image.
-      - run: docker build . --tag $TAG --file ${{ github.event.inputs.DOCKERFILE_PATH }} --platform=i386
+      # Set up QEMU and Buildx with custom DNS for linux/386 cross-platform builds.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx with DNS
+        uses: docker/setup-buildx-action@v3
+        with:
+          buildkitd-config-inline: |
+            [dns]
+              nameservers = ["8.8.8.8", "1.1.1.1"]
+
+      # Check runner DNS and connectivity before building.
+      - name: Check runner DNS and connectivity
+        run: |
+          cat /etc/resolv.conf
+          getent hosts deb.debian.org || true
+          curl -I --max-time 10 http://deb.debian.org/debian/dists/bookworm/Release || true
+
+      # Build the i386 Dockerfile image using Buildx.
+      - name: Build Docker image
+        run: |
+          docker buildx build --load \
+            --platform=linux/386 \
+            --file ${{ github.event.inputs.DOCKERFILE_PATH }} \
+            --tag $TAG .
       
       # Run the docker image so that we can export the container.
       # Run the Docker container with the Google Public DNS nameservers: 8.8.8.8, 8.8.4.4
       - run: |
-          docker run --dns 8.8.8.8 --dns 8.8.4.4 -d $TAG
-          echo "CONTAINER_ID=$(sudo docker ps -aq)" >> $GITHUB_ENV
+          CONTAINER_ID=$(sudo docker run --dns 8.8.8.8 --dns 8.8.4.4 -d $TAG)
+          echo "CONTAINER_ID=${CONTAINER_ID}" >> $GITHUB_ENV
 
       # We extract the CMD, we first need to figure whether the Dockerfile uses CMD or an Entrypoint.
       - name: Extracting CMD / Entrypoint and args
@@ -151,7 +174,7 @@ jobs:
          # Preallocate space for the ext2 image
          sudo fallocate -l $IMAGE_SIZE ${IMAGE_NAME}
          # Format to ext2 linux kernel revision 0
-         sudo mkfs.ext2 -r 0 ${IMAGE_NAME}
+         sudo mkfs.ext2 -E revision=0 ${IMAGE_NAME}
          # Mount the ext2 image to modify it
          sudo mount -o loop -t ext2 ${IMAGE_NAME} /mnt/
 
